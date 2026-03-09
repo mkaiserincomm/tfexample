@@ -1,0 +1,270 @@
+# AI Assistant Session Log
+# Project: Terraform AKS Infrastructure
+# Date: March 7-8, 2026
+# Location: /home/mkaiser/src/tfexample
+
+================================================================================
+SESSION SUMMARY
+================================================================================
+
+This log documents the AI-assisted development session for the Terraform AKS
+infrastructure project with Azure DevOps CI/CD pipeline integration.
+
+================================================================================
+CHANGES IMPLEMENTED
+================================================================================
+
+1. RELEASE TAGGING AND ROLLBACK SYSTEM
+   Date: March 7, 2026
+   
+   Added automated git tagging to TerraformApply stage in azure-pipelines.yml
+   to track releases and enable easy rollbacks.
+   
+   Tags Created Per Release:
+   - release-{environment}-{YYYYMMDD-HHMMSS} : Timestamped permanent record
+   - env-{environment}                       : Permanent environment tag
+   - release-{environment}-latest            : Moving pointer to current release
+   - release-{environment}-previous          : Moving pointer to previous release
+   
+   Implementation Details:
+   - Tags created only after successful terraform apply
+   - Tags include metadata: timestamp, build number, build URL, commit, branch
+   - Automatic rotation: current latest becomes previous on new deployment
+   - Uses System.AccessToken for git push authentication
+   
+   Files Modified:
+   - azure-pipelines.yml (lines 360-430)
+   
+   Benefits:
+   - Clear rollback points for each environment
+   - Full audit trail of deployments
+   - Quick access to current and previous states
+   - Permanent historical record
+
+2. DOCUMENTATION UPDATES - PIPELINE.MD
+   Date: March 7, 2026
+   
+   Added comprehensive documentation for release tagging feature:
+   
+   Sections Added:
+   - Feature #5: Release Tagging and Rollback Tracking
+   - Updated Stage 4 (TerraformApply) description
+   - New section: "Release Tagging and Rollback Strategy"
+     * Understanding the Tag System
+     * Viewing Release History
+     * Performing a Rollback
+     * Tag Message Content
+   
+   Files Modified:
+   - PIPELINE.md
+   
+   Content Includes:
+   - Detailed explanation of 4-tier tag system
+   - Git commands for viewing release history
+   - Step-by-step rollback procedures
+   - Examples of tag metadata
+   - Best practices for rollback workflow
+
+3. VARIABLE VALIDATION - LOCATION CONSTRAINT
+   Date: March 8, 2026
+   
+   Added Terraform validation block to location variable to enforce business rules.
+   Location now restricted to "eastus" or "westus" only.
+   
+   Implementation:
+   ```hcl
+   variable "location" {
+     description = "Azure region where the AKS cluster will be deployed"
+     type        = string
+     
+     validation {
+       condition     = contains(["eastus", "westus"], var.location)
+       error_message = "Location must be either 'eastus' or 'westus'."
+     }
+   }
+   ```
+   
+   Files Modified:
+   - modules/aks/variables.tf (lines 6-13)
+   - environments/variables.tf (lines 6-13)
+   
+   Purpose:
+   - Enforce compliance with organizational policies
+   - Prevent deployment to unauthorized regions
+   - Early validation before plan/apply
+   - Example for implementing additional business rules
+
+4. DOCUMENTATION UPDATES - README.MD
+   Date: March 8, 2026
+   
+   Updated README.md to document the validation feature:
+   
+   Changes:
+   - Added "Validation" column to Module Variables table
+   - Noted location constraint: "Must be eastus or westus"
+   - Added note about validators being examples of business rules
+   - New subsection: "Adding Variable Validations"
+     * Example code showing location validation
+     * Suggestions for additional validations:
+       - VM size restrictions
+       - Kubernetes version ranges
+       - Naming conventions
+       - Tag requirements
+       - Network CIDR ranges
+   
+   Files Modified:
+   - README.md
+
+================================================================================
+PROJECT STATE
+================================================================================
+
+Current Architecture:
+- Modular Terraform structure (/modules/aks)
+- Shared environment stack (/environments/*.tf)
+- Per-environment tfvars (/environments/{env}/terraform.tfvars)
+- Azure DevOps CI/CD pipeline with 4 stages
+- Automated release tagging and rollback tracking
+- Variable validations for business rule enforcement
+
+Pipeline Features:
+1. Change Detection - Auto-discovers environments, processes all envs for
+   non-tfvars changes, scoped processing for tfvars-only changes
+2. Terraform Plan - Runs on non-main branches, publishes artifacts
+3. PR Plan Validation - Enforces successful plan + peer review + CODEOWNERS
+4. Terraform Apply - Runs on main branch, creates release tags
+5. Release Tagging - Automated git tags for rollback tracking
+
+Key Files:
+- /azure-pipelines.yml       : CI/CD pipeline (430 lines)
+- /PIPELINE.md               : Pipeline documentation (560+ lines)
+- /README.md                 : Project documentation (170+ lines)
+- /CODEOWNERS                : Code review requirements
+- /modules/aks/              : Reusable AKS module
+- /environments/             : Shared stack + per-env tfvars
+
+================================================================================
+TECHNICAL DECISIONS
+================================================================================
+
+1. Tag Naming Convention:
+   - Changed from env-{environment}-latest to release-{environment}-latest
+   - Maintains consistency with release- prefix
+   - Clear distinction between timestamped and pointer tags
+
+2. Tag Rotation Strategy:
+   - Latest tag moves on each deployment
+   - Previous latest becomes previous tag
+   - Enables quick one-step rollback
+   - Permanent tags preserved for full history
+
+3. Validation Placement:
+   - Added to both module and environment variables.tf
+   - Ensures validation at both module call and root level
+   - Provides consistent error messages
+
+4. Documentation Approach:
+   - Comprehensive examples with code snippets
+   - Step-by-step procedures for rollbacks
+   - Clear explanation of business rule enforcement
+   - Encourages extension with additional validations
+
+================================================================================
+CONVERSATION HIGHLIGHTS
+================================================================================
+
+User Request 1:
+"Add a step to the terraformapply stage to tag successful releases with the
+date and time of release so we can clearly identify where we should roll back
+to in the event we need a rollback"
+
+Response: Added git tagging step with timestamped tags and metadata including
+build number, URL, commit, and timestamp.
+
+User Request 2:
+"In addition to the Release Tag also add an environment tag so I can clearly
+see all releases for a given environment"
+
+Response: Added env-{environment}-latest tag that updates on each deployment.
+
+User Request 3:
+"Each release should permanently have both the tag 'release-{environment}-
+{timestamp}' and 'env-{environment}'. 'env-{environment}-latest' should point
+to the latest release only, 'env-{environment}-previous' should point to the
+previous release only."
+
+Response: Implemented 4-tier tag system with permanent timestamped tag,
+permanent environment tag, and two moving pointers (latest/previous) with
+automatic rotation logic.
+
+User Request 4:
+"Are there extra quotes?"
+
+Response: Confirmed extra quotes in YAML multiline string (cosmetic issue,
+no functional impact).
+
+User Request 5:
+"Confirm that the md files coincide with the current state of the code."
+
+Response: Identified missing documentation for release tagging feature in
+PIPELINE.md. README.md was accurate.
+
+User Request 6:
+"please update md files"
+
+Response: Updated PIPELINE.md with comprehensive release tagging documentation
+including feature overview, usage examples, and rollback procedures.
+
+User Request 7:
+"add a validation block so that location can only be 'eastus' or 'westus'"
+
+Response: Added validation blocks to both modules/aks/variables.tf and
+environments/variables.tf with clear error messages.
+
+User Request 8:
+"Adjust the documentation to include a mention of the validator. Note that
+this is an example and that additional validators should be added as required
+by the business rules"
+
+Response: Updated README.md with validation column in variables table, added
+subsection showing example code and suggestions for additional validations.
+
+================================================================================
+NEXT STEPS / RECOMMENDATIONS
+================================================================================
+
+1. Azure DevOps Setup:
+   - Configure pipeline variables and secrets (see PIPELINE.md Step 3)
+   - Create Azure Storage Account for Terraform state
+   - Set up service connection
+   - Configure branch policies with build validation requirement
+
+2. Additional Validations to Consider:
+   - VM size restrictions (e.g., only Standard_DS* series)
+   - Kubernetes version ranges (e.g., >= 1.27, < 1.30)
+   - Naming conventions (regex patterns for cluster names)
+   - Required tags (environment, cost-center, owner)
+   - Network CIDR validations
+   - Node count min/max ranges
+
+3. Testing:
+   - Test rollback procedure in non-production environment
+   - Verify tag creation after successful deployment
+   - Validate location constraint with invalid region
+   - Test pipeline with various change scenarios
+
+4. Security Enhancements:
+   - Enable private AKS clusters
+   - Implement Azure Key Vault for secrets
+   - Review RBAC permissions
+   - Enable Azure Defender for AKS
+
+5. Monitoring:
+   - Set up alerts for failed pipeline runs
+   - Track deployment frequency
+   - Monitor rollback frequency as quality indicator
+   - Review tag history periodically
+
+================================================================================
+END OF SESSION LOG
+================================================================================

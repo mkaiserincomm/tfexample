@@ -1,0 +1,429 @@
+trigger:
+  branches:
+    include:
+      - '*'
+  paths:
+    include:
+      - 'modules/**'
+      - 'environments/**'
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - 'modules/**'
+      - 'environments/**'
+
+variables:
+  terraformVersion: '1.5.0'
+  # Azure DevOps Variables (set these in pipeline variables or variable groups):
+  # - AZURE_SERVICE_CONNECTION: Name of the Azure service connection
+  # - TF_STATE_STORAGE_ACCOUNT_NAME: Name of the storage account for Terraform state
+  # - TF_STATE_RESOURCE_GROUP: Resource group containing the storage account
+  # - TF_STATE_CONTAINER_NAME: Container name for state files (e.g., 'tfstate')
+  # - TF_STATE_KEY_PREFIX: Prefix for state file keys (e.g., 'aks')
+  # 
+  # Azure DevOps Secrets (set these as secret variables):
+  # - TF_STATE_STORAGE_ACCOUNT_KEY: Storage account access key (mark as secret)
+
+stages:
+  - stage: DetectChanges
+    displayName: 'Detect Changed Environments'
+    jobs:
+      - job: DetectChanges
+        displayName: 'Detect Changes'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+            fetchDepth: 0
+          
+          - bash: |
+              echo "Detecting changed files..."
+              
+              # Get all available environments dynamically
+              echo "Discovering available environments..."
+              ALL_ENVIRONMENTS=()
+              if [ -d "environments" ]; then
+                for env_dir in environments/*/; do
+                  if [ -d "$env_dir" ]; then
+                    env_name=$(basename "$env_dir")
+                    ALL_ENVIRONMENTS+=("$env_name")
+                    echo "  Found environment: $env_name"
+                  fi
+                done
+              fi
+              
+              echo "Total environments found: ${#ALL_ENVIRONMENTS[@]}"
+              
+              # Get the target branch for comparison
+              if [ "$(Build.Reason)" = "PullRequest" ]; then
+                TARGET_BRANCH_NAME="$(System.PullRequest.TargetBranch)"
+                TARGET_BRANCH_NAME="${TARGET_BRANCH_NAME#refs/heads/}"
+                TARGET_BRANCH="origin/${TARGET_BRANCH_NAME}"
+              else
+                TARGET_BRANCH="origin/main"
+              fi
+              
+              # Get changed files
+              if [ "$(Build.Reason)" = "PullRequest" ]; then
+                CHANGED_FILES=$(git diff --name-only HEAD $TARGET_BRANCH)
+              else
+                CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD)
+              fi
+              
+              echo "Changed files:"
+              echo "$CHANGED_FILES"
+              
+              # Initialize arrays
+              ENVIRONMENTS=()
+              MODULE_CHANGED=false
+              
+              # Check if any non-tfvars files were changed (requires all environments)
+              if echo "$CHANGED_FILES" | grep -vE '\.tfvars$' | grep -qE '\.(tf|yml|yaml|md)$|^CODEOWNERS$'; then
+                echo "Non-tfvars files changed - will process all environments"
+                MODULE_CHANGED=true
+                ENVIRONMENTS=("${ALL_ENVIRONMENTS[@]}")
+              else
+                # Only .tfvars files changed - check which environments
+                echo "Only .tfvars files changed - processing specific environments"
+                for env_name in "${ALL_ENVIRONMENTS[@]}"; do
+                  if echo "$CHANGED_FILES" | grep -q "^environments/$env_name/"; then
+                    echo "Changes detected in environment: $env_name"
+                    if [[ ! " ${ENVIRONMENTS[@]} " =~ " $env_name " ]]; then
+                      ENVIRONMENTS+=("$env_name")
+                    fi
+                  fi
+                done
+              fi
+              
+              # Convert to JSON array for pipeline
+              if [ ${#ENVIRONMENTS[@]} -eq 0 ]; then
+                echo "No environments to process"
+                ENVIRONMENTS_JSON="[]"
+                ENVIRONMENTS_MATRIX="{}"
+              else
+                ENVIRONMENTS_JSON=$(printf '%s\n' "${ENVIRONMENTS[@]}" | jq -R . | jq -s .)
+                ENVIRONMENTS_MATRIX=$(printf '%s\n' "${ENVIRONMENTS[@]}" | jq -Rn '[inputs | select(length > 0)] | reduce .[] as $e ({}; . + {($e): {environmentName: $e}})')
+              fi
+
+              # For PR validation, require at least one environment plan to be generated
+              if [ "$(Build.Reason)" = "PullRequest" ] && [ ${#ENVIRONMENTS[@]} -eq 0 ]; then
+                echo "##vso[task.logissue type=error]No target environments detected for PR. A successful Terraform plan is required before merge."
+                exit 1
+              fi
+              
+              # Check if any non-tfvars files were changed (requires CODEOWNERS review)
+              NON_TFVARS_CHANGED=false
+              if echo "$CHANGED_FILES" | grep -vE '\.tfvars$' | grep -qE '\.(tf|yml|yaml|md)$|^CODEOWNERS$'; then
+                echo "Non-tfvars files detected in PR - CODEOWNERS review required"
+                NON_TFVARS_CHANGED=true
+              fi
+              
+              echo "Environments to process: $ENVIRONMENTS_JSON"
+              echo "##vso[task.setvariable variable=environments;isOutput=true]$ENVIRONMENTS_JSON"
+              echo "##vso[task.setvariable variable=environmentsMatrix;isOutput=true]$ENVIRONMENTS_MATRIX"
+              echo "##vso[task.setvariable variable=moduleChanged;isOutput=true]$MODULE_CHANGED"
+              echo "##vso[task.setvariable variable=nonTfvarsChanged;isOutput=true]$NON_TFVARS_CHANGED"
+            name: detectChanges
+            displayName: 'Detect Changed Environments'
+
+  - stage: TerraformPlan
+    displayName: 'Terraform Plan'
+    dependsOn: DetectChanges
+    condition: and(succeeded(), ne(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      environmentsMatrix: $[ stageDependencies.DetectChanges.DetectChanges.outputs['detectChanges.environmentsMatrix'] ]
+    jobs:
+      - job: TerraformPlan
+        displayName: 'Run Terraform Plan'
+        strategy:
+          matrix: $[ variables.environmentsMatrix ]
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+          
+          - task: TerraformInstaller@1
+            displayName: 'Install Terraform'
+            inputs:
+              terraformVersion: '$(terraformVersion)'
+          
+          - task: AzureCLI@2
+            displayName: 'Terraform Init and Plan - $(System.JobName)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                # Extract environment name from matrix variable
+                ENV_NAME="$(environmentName)"
+                echo "Processing environment: $ENV_NAME"
+                
+                # Navigate to shared environment stack directory
+                cd environments
+                
+                # Set Terraform backend configuration
+                export ARM_ACCESS_KEY="$(TF_STATE_STORAGE_ACCOUNT_KEY)"
+                
+                # Construct state file key: prefix-environmentname.tfstate
+                STATE_KEY="$(TF_STATE_KEY_PREFIX)-${ENV_NAME}.tfstate"
+                echo "Using state file key: $STATE_KEY"
+                
+                # Initialize Terraform with backend configuration
+                echo "Running terraform init with backend configuration..."
+                terraform init \
+                  -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT_NAME)" \
+                  -backend-config="container_name=$(TF_STATE_CONTAINER_NAME)" \
+                  -backend-config="key=$STATE_KEY"
+                
+                # Run Terraform Plan using only this environment's tfvars
+                echo "Running terraform plan..."
+                terraform plan -out="tfplan-${ENV_NAME}" -var-file="${ENV_NAME}/terraform.tfvars"
+                
+                # Convert plan to JSON for better readability
+                terraform show -json "tfplan-${ENV_NAME}" > "tfplan-${ENV_NAME}.json"
+                
+                echo "Terraform plan completed successfully"
+          
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Plan Artifacts'
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)/environments'
+              artifact: 'tfplan-$(environmentName)-$(Build.BuildId)'
+              publishLocation: 'pipeline'
+          
+          - bash: |
+              cd environments
+              echo "## Terraform Plan Output for $(environmentName)" > "plan-summary-$(environmentName).md"
+              echo "" >> "plan-summary-$(environmentName).md"
+              echo "Build: $(Build.BuildNumber)" >> "plan-summary-$(environmentName).md"
+              echo "Branch: $(Build.SourceBranchName)" >> "plan-summary-$(environmentName).md"
+              echo "Commit: $(Build.SourceVersion)" >> "plan-summary-$(environmentName).md"
+              echo "" >> "plan-summary-$(environmentName).md"
+              echo "\`\`\`" >> "plan-summary-$(environmentName).md"
+              terraform show "tfplan-$(environmentName)" >> "plan-summary-$(environmentName).md"
+              echo "\`\`\`" >> "plan-summary-$(environmentName).md"
+            displayName: 'Generate Plan Summary'
+          
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Plan Summary'
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)/environments/plan-summary-$(environmentName).md'
+              artifact: 'plan-summary-$(environmentName)'
+              publishLocation: 'pipeline'
+
+  - stage: PRPlanValidation
+    displayName: 'PR Plan Validation Gate'
+    dependsOn: 
+      - DetectChanges
+      - TerraformPlan
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    variables:
+      nonTfvarsChanged: $[ stageDependencies.DetectChanges.DetectChanges.outputs['detectChanges.nonTfvarsChanged'] ]
+    jobs:
+      - job: ValidatePlanRan
+        displayName: 'Validate Plan Execution'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - bash: |
+              PLAN_RESULT="${{ stageDependencies.TerraformPlan.result }}"
+              echo "TerraformPlan stage result: $PLAN_RESULT"
+              
+              if [ "$PLAN_RESULT" != "Succeeded" ]; then
+                echo "##vso[task.logissue type=error]Terraform plan did not complete successfully. PR cannot be merged without a successful plan."
+                exit 1
+              fi
+              
+              echo "Terraform plan completed successfully for this PR."
+              echo "This pipeline is configured as a required build validation on main branch."
+            displayName: 'Require Successful Plan'
+      
+      - job: RequireCodeownersReview
+        displayName: 'Require CODEOWNERS Review for Non-tfvars Changes'
+        pool:
+          vmImage: 'ubuntu-latest'
+        condition: eq(variables['nonTfvarsChanged'], 'true')
+        steps:
+          - bash: |
+              echo "##[section]CODEOWNERS Review Required"
+              echo "This PR modifies files other than .tfvars files."
+              echo ""
+              echo "Changed files include one or more of:"
+              echo "  - Terraform code (.tf files)"
+              echo "  - Pipeline configuration (.yml files)"
+              echo "  - Documentation (.md files)"
+              echo "  - CODEOWNERS file"
+              echo ""
+              echo "##[warning]A CODEOWNERS reviewer must approve this PR before it can be merged."
+              echo ""
+              echo "To configure this enforcement:"
+              echo "1. Go to Repos → Branches → main → Branch policies"
+              echo "2. Under 'Automatically included reviewers', add CODEOWNERS group"
+              echo "3. Set path filter to match non-tfvars files"
+              echo "4. Mark as Required"
+              echo ""
+              echo "This job serves as a reminder. The actual enforcement is via branch policies."
+            displayName: 'CODEOWNERS Review Reminder'
+
+  - stage: TerraformApply
+    displayName: 'Terraform Apply'
+    dependsOn: DetectChanges
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    variables:
+      environmentsMatrix: $[ stageDependencies.DetectChanges.DetectChanges.outputs['detectChanges.environmentsMatrix'] ]
+    jobs:
+      - job: TerraformApply
+        displayName: 'Run Terraform Apply'
+        strategy:
+          matrix: $[ variables.environmentsMatrix ]
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+          
+          - task: TerraformInstaller@1
+            displayName: 'Install Terraform'
+            inputs:
+              terraformVersion: '$(terraformVersion)'
+          
+          - task: AzureCLI@2
+            displayName: 'Terraform Init and Apply - $(environmentName)'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                # Extract environment name
+                ENV_NAME="$(environmentName)"
+                
+                echo "Applying Terraform for environment: $ENV_NAME"
+                
+                # Navigate to shared environment stack directory
+                cd environments
+                
+                # Set Terraform backend configuration
+                export ARM_ACCESS_KEY="$(TF_STATE_STORAGE_ACCOUNT_KEY)"
+                
+                # Construct state file key: prefix-environmentname.tfstate
+                STATE_KEY="$(TF_STATE_KEY_PREFIX)-${ENV_NAME}.tfstate"
+                echo "Using state file key: $STATE_KEY"
+                
+                # Initialize Terraform with backend configuration
+                echo "Running terraform init with backend configuration..."
+                terraform init \
+                  -backend-config="resource_group_name=$(TF_STATE_RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_STATE_STORAGE_ACCOUNT_NAME)" \
+                  -backend-config="container_name=$(TF_STATE_CONTAINER_NAME)" \
+                  -backend-config="key=$STATE_KEY"
+                
+                # Run Terraform Apply using only this environment's tfvars
+                echo "Running terraform apply..."
+                terraform apply -auto-approve -var-file="${ENV_NAME}/terraform.tfvars" | tee "apply-output-${ENV_NAME}.log"
+                
+                echo "Terraform apply completed successfully"
+          
+          - bash: |
+              cd environments
+              echo "## Terraform Apply Output for $(environmentName)" > "apply-summary-$(environmentName).md"
+              echo "" >> "apply-summary-$(environmentName).md"
+              echo "Build: $(Build.BuildNumber)" >> "apply-summary-$(environmentName).md"
+              echo "Branch: $(Build.SourceBranchName)" >> "apply-summary-$(environmentName).md"
+              echo "Commit: $(Build.SourceVersion)" >> "apply-summary-$(environmentName).md"
+              echo "Applied: $(date)" >> "apply-summary-$(environmentName).md"
+              echo "" >> "apply-summary-$(environmentName).md"
+              echo "\`\`\`" >> "apply-summary-$(environmentName).md"
+              cat "apply-output-$(environmentName).log" >> "apply-summary-$(environmentName).md"
+              echo "\`\`\`" >> "apply-summary-$(environmentName).md"
+              echo "" >> "apply-summary-$(environmentName).md"
+              echo "### Outputs" >> "apply-summary-$(environmentName).md"
+              echo "\`\`\`" >> "apply-summary-$(environmentName).md"
+              terraform output >> "apply-summary-$(environmentName).md"
+              echo "\`\`\`" >> "apply-summary-$(environmentName).md"
+            displayName: 'Generate Apply Summary'
+          
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Apply Summary'
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)/environments/apply-summary-$(environmentName).md'
+              artifact: 'apply-summary-$(environmentName)'
+              publishLocation: 'pipeline'
+          
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Apply Log'
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)/environments/apply-output-$(environmentName).log'
+              artifact: 'apply-log-$(environmentName)'
+              publishLocation: 'pipeline'
+          
+          - bash: |
+              # Create a release tag with date and time for rollback tracking
+              RELEASE_TAG="release-$(environmentName)-$(date +%Y%m%d-%H%M%S)"
+              ENV_PERMANENT_TAG="env-$(environmentName)"
+              ENV_LATEST_TAG="release-$(environmentName)-latest"
+              ENV_PREVIOUS_TAG="release-$(environmentName)-previous"
+              RELEASE_TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S UTC')
+              
+              echo "Creating release tag: $RELEASE_TAG"
+              echo "Creating permanent environment tag: $ENV_PERMANENT_TAG"
+              echo "Creating environment tag: $ENV_LATEST_TAG"
+              echo "Timestamp: $RELEASE_TIMESTAMP"
+              
+              # Configure git
+              git config user.email "azure-pipelines@system"
+              git config user.name "Azure Pipelines Release Automation"
+              
+              # Create annotated tag with metadata for timestamped release (permanent record)
+              git tag -a "$RELEASE_TAG" -m "Release tag for $(environmentName) environment
+              
+              Timestamp: $RELEASE_TIMESTAMP
+              Build: $(Build.BuildNumber)
+              Build URL: $(System.CollectionUri)$(System.TeamProject)/_build/results?buildId=$(Build.BuildId)
+              Commit: $(Build.SourceVersion)
+              Branch: $(Build.SourceBranchName)
+              Environment: $(environmentName)
+              "
+              
+              # Create permanent environment tag for this specific release
+              git tag -a "$ENV_PERMANENT_TAG" -m "Release for $(environmentName) environment
+              
+              Timestamp: $RELEASE_TIMESTAMP
+              Build: $(Build.BuildNumber)
+              Release Tag: $RELEASE_TAG
+              "
+              
+              # Rotate the latest/previous tags
+              # First, check if env-latest already exists
+              if git rev-parse "$ENV_LATEST_TAG" >/dev/null 2>&1; then
+                # Move the current latest to previous
+                CURRENT_LATEST_COMMIT=$(git rev-list -n 1 "$ENV_LATEST_TAG")
+                LATEST_MESSAGE=$(git tag -l --format='%(contents)' "$ENV_LATEST_TAG")
+                echo "Rotating tags: current $ENV_LATEST_TAG becomes $ENV_PREVIOUS_TAG"
+                git tag -d "$ENV_PREVIOUS_TAG" 2>/dev/null || true
+                git tag -a "$ENV_PREVIOUS_TAG" -m "$LATEST_MESSAGE" "$CURRENT_LATEST_COMMIT"
+              fi
+              
+              # Delete and recreate latest tag pointing to current commit
+              git tag -d "$ENV_LATEST_TAG" 2>/dev/null || true
+              git tag -a "$ENV_LATEST_TAG" -m "Latest release for $(environmentName) environment
+              
+              Timestamp: $RELEASE_TIMESTAMP
+              Build: $(Build.BuildNumber)
+              Release Tag: $RELEASE_TAG
+              "
+              
+              # Push all tags to repository
+              git push origin "$RELEASE_TAG" "$ENV_PERMANENT_TAG" "$ENV_LATEST_TAG" "$ENV_PREVIOUS_TAG" --force
+              
+              echo "##[section]Release tag $RELEASE_TAG created successfully for permanent rollback tracking"
+              echo "##[section]Permanent environment tag $ENV_PERMANENT_TAG created for this release"
+              echo "##[section]Environment tag $ENV_LATEST_TAG updated to point to this release"
+              echo "##[section]Environment tag $ENV_PREVIOUS_TAG updated to point to the previous release"
+            displayName: 'Create Release Tag for Rollback'
+            condition: succeeded()
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)

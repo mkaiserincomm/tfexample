@@ -1,0 +1,33 @@
+# CODEOWNERS file
+#
+# This file defines code ownership for the repository.
+# CODEOWNERS review is required for changes to critical infrastructure code.
+#
+# Format:
+# <path> <owner> [owner...]
+#
+# Owners can be users or groups, for example:
+# @your-org/devops-team
+# @your-org/platform-team
+#
+# IMPORTANT:
+# - Replace sample owners below with real owners in your organization.
+# - Keep this file at the repository root.
+
+# Terraform modules (affects all environments)
+/modules/ @your-org/platform-team @your-org/devops-team
+
+# Shared environment stack (affects all environments)
+/environments/*.tf @your-org/platform-team @your-org/devops-team
+
+# Pipeline configuration
+*.yml @your-org/devops-team
+
+# Core documentation
+*.md @your-org/devops-team
+
+# This file itself
+CODEOWNERS @your-org/devops-team
+
+# Note: .tfvars files in environment subfolders do NOT require CODEOWNERS review
+# They only require standard peer review (1 approval)
