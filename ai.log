@@ -1,6 +1,6 @@
 # AI Assistant Session Log
 # Project: Terraform AKS Infrastructure
-# Date: March 7-8, 2026
+# Date: March 7-9, 2026
 # Location: /home/mkaiser/src/tfexample
 
 ================================================================================
@@ -114,6 +114,43 @@ CHANGES IMPLEMENTED
    
    Files Modified:
    - README.md
+
+5. TERRAFORM INSTALLER AND ARTIFACT PUBLISHER UPGRADES
+   Date: March 9, 2026
+   
+   Upgraded Azure DevOps pipeline tasks to newer versions:
+   - TerraformInstaller@0 → TerraformInstaller@1 (2 instances)
+   - PublishBuildArtifacts@1 → PublishPipelineArtifact@1 (3 instances)
+   - Updated input property names (PathtoPublish → targetPath, ArtifactName → artifact)
+   - Added publishLocation: 'pipeline' to artifact publish tasks
+   
+   Files Modified:
+   - azure-pipelines.yml
+
+6. GIT USER AND RELEASE TAG TRACKING
+   Date: March 9, 2026
+   
+   Added git_user and git_tag variables to capture deployment context:
+   
+   Implementation:
+   - New variables in both module and environment layers
+   - Variables merged into resource tags using merge() function
+   - Git user extracted from commit log: git log -1 --pretty=format:'%an'
+   - Git tag values:
+     * Plan stage: "plan"
+     * Apply stage: Timestamped release tag (release-{env}-YYYYMMDD-HHMMSS)
+   
+   Pipeline Changes:
+   - Plan stage: Extracts git user and passes git_tag="plan"
+   - Apply stage: Extracts git user and passes timestamped release tag
+   - Both passed as -var flags to terraform plan/apply
+   
+   Files Modified:
+   - modules/aks/variables.tf (added git_tag, git_user)
+   - modules/aks/main.tf (merge git tags with resource tags)
+   - environments/variables.tf (added git_tag, git_user)
+   - environments/main.tf (pass git variables to module)
+   - azure-pipelines.yml (extract git user, pass -var flags in plan/apply)
 
 ================================================================================
 PROJECT STATE

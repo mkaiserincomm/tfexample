@@ -88,8 +88,12 @@ Key variables for the AKS module:
 | `identity_type` | string | Identity type (SystemAssigned/UserAssigned) | Yes | - |
 | `enable_azure_ad_rbac` | bool | Enable Azure AD RBAC | Yes | - |
 | `tags` | map(string) | Resource tags | Yes | - |
+| `git_tag` | string | Git/release tag (auto-populated by pipeline) | No | - |
+| `git_user` | string | Git user who triggered deployment (auto-populated by pipeline) | No | - |
 
 **Note:** The `location` validation is an example of enforcing business rules through Terraform validators. Additional validation rules should be added to other variables as required by your organization's policies and compliance requirements.
+
+**Deployment Tracking:** The `git_tag` and `git_user` variables are automatically populated by the Azure DevOps pipeline during plan and apply operations. These values are merged into the resource tags for complete audit trail and deployment tracking. Manual values can be overridden if needed by passing `-var` flags to terraform.
 
 ## Outputs
 

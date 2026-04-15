@@ -182,7 +182,12 @@ stages:
                 
                 # Run Terraform Plan using only this environment's tfvars
                 echo "Running terraform plan..."
-                terraform plan -out="tfplan-${ENV_NAME}" -var-file="${ENV_NAME}/terraform.tfvars"
+                GIT_USER=$(git log -1 --pretty=format:'%an')
+                terraform plan \
+                  -out="tfplan-${ENV_NAME}" \
+                  -var-file="${ENV_NAME}/terraform.tfvars" \
+                  -var="git_tag=plan" \
+                  -var="git_user=${GIT_USER}"
                 
                 # Convert plan to JSON for better readability
                 terraform show -json "tfplan-${ENV_NAME}" > "tfplan-${ENV_NAME}.json"
@@ -323,7 +328,12 @@ stages:
                 
                 # Run Terraform Apply using only this environment's tfvars
                 echo "Running terraform apply..."
-                terraform apply -auto-approve -var-file="${ENV_NAME}/terraform.tfvars" | tee "apply-output-${ENV_NAME}.log"
+                GIT_USER=$(git log -1 --pretty=format:'%an')
+                RELEASE_TAG="release-${ENV_NAME}-$(date +%Y%m%d-%H%M%S)"
+                terraform apply -auto-approve \
+                  -var-file="${ENV_NAME}/terraform.tfvars" \
+                  -var="git_tag=${RELEASE_TAG}" \
+                  -var="git_user=${GIT_USER}" | tee "apply-output-${ENV_NAME}.log"
                 
                 echo "Terraform apply completed successfully"
           

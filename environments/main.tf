@@ -16,4 +16,6 @@ module "aks" {
   admin_group_object_ids = var.admin_group_object_ids
   rbac_enabled           = var.rbac_enabled
   tags                   = var.tags
+  git_tag                = var.git_tag
+  git_user               = var.git_user
 }

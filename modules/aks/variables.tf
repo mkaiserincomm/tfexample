@@ -107,3 +107,15 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "git_tag" {
+  description = "Git-related tag value (e.g., 'plan' or timestamped release tag)"
+  type        = string
+  default     = ""
+}
+
+variable "git_user" {
+  description = "Git user that triggered the deployment"
+  type        = string
+  default     = ""
+}

@@ -12,7 +12,11 @@ resource "azurerm_resource_group" "aks" {
   count    = var.create_resource_group ? 1 : 0
   name     = var.resource_group_name
   location = var.location
-  tags     = var.tags
+  tags     = merge(
+    var.tags,
+    var.git_tag != "" ? { git-tag = var.git_tag } : {},
+    var.git_user != "" ? { git-user = var.git_user } : {}
+  )
 }
 
 resource "azurerm_kubernetes_cluster" "aks" {
@@ -59,5 +63,9 @@ resource "azurerm_kubernetes_cluster" "aks" {
 
   role_based_access_control_enabled = var.rbac_enabled
 
-  tags = var.tags
+  tags = merge(
+    var.tags,
+    var.git_tag != "" ? { git-tag = var.git_tag } : {},
+    var.git_user != "" ? { git-user = var.git_user } : {}
+  )
 }

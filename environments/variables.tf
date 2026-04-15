@@ -100,3 +100,18 @@ variable "tags" {
   description = "Tags to apply to resources"
   type        = map(string)
 }
+
+variable "git_tag" {
+  description = "Git-related tag value (e.g., 'plan' or timestamped release tag)"
+  type        = string
+}
+
+variable "git_user" {
+  description = "Git user that triggered the deployment"
+  type        = string
+}
+
+variable "tags" {
+  description = "Tags to apply to resources"
+  type        = map(string)
+}

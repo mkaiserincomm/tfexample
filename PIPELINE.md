@@ -27,28 +27,37 @@ The pipeline automatically discovers and detects which environments have been mo
 
 This ensures infrastructure code changes are validated across all environments, while tfvars-only changes are scoped to affected environments.
 
-### 2. Terraform Plan (Non-Main Branches)
+### Stage 2: TerraformPlan
 
 When code is pushed to any branch except `main`:
 
 - Runs `terraform init`
 - Runs `terraform plan` with the environment's tfvars
+- **Automatically captures deployment context:**
+  - Extracts git user from commit log (`git log -1 --pretty=format:'%an'`)
+  - Passes `git_tag=plan` and `git_user={extracted name}` as Terraform variables
 - Generates plan output in both text and JSON formats
 - Publishes artifacts:
   - `tfplan-{environment}-{buildId}` - Full plan files
   - `plan-summary-{environment}` - Human-readable summary
 
-### 3. Terraform Apply (Main Branch)
+### Stage 3: Terraform Apply (Main Branch)
 
 When code is merged to `main`:
 
 - Runs `terraform init`
 - Runs `terraform apply -auto-approve`
+- **Automatically captures and tags deployment:**
+  - Extracts git user from commit log (`git log -1 --pretty=format:'%an'`)
+  - Generates timestamped release tag: `release-{environment}-{YYYYMMDD-HHMMSS}`
+  - Passes both as Terraform variables: `git_tag={release tag}` and `git_user={extracted name}`
+  - These tags are merged into all resource tags for complete audit trail
 - Captures full output logs
 - Generates deployment summary with outputs
 - Publishes artifacts:
   - `apply-summary-{environment}` - Deployment summary with outputs
   - `apply-log-{environment}` - Complete apply log
+- Creates git release tags for rollback tracking
 
 ### 4. Matrix Strategy
 
@@ -83,6 +92,34 @@ When `terraform apply` completes successfully on the `main` branch, the pipeline
 - **`release-{environment}-previous`** - Previous release pointer (moving)
   - Always points to the immediately prior deployment
   - Easy one-step rollback: `git checkout env-example1-previous`
+
+### 6. Deployment Tracking (git_tag and git_user)
+
+The pipeline automatically captures deployment context by tagging all resources with git metadata:
+
+**Captured Information:**
+- **git-tag**: Release or plan identifier
+  - Plan stage: `"plan"`
+  - Apply stage: Timestamped release tag (e.g., `"release-example1-20260309-143022"`)
+- **git-user**: Name of the git user who triggered the deployment
+  - Extracted from: `git log -1 --pretty=format:'%an'`
+  - Applied to all Azure resources (resource groups, AKS clusters, etc.)
+
+**Benefits:**
+- Complete audit trail of who deployed what
+- Resources tagged with exact release version
+- Enables cost tracking by deployer
+- Facilitates troubleshooting and compliance audits
+
+Example resource tags after deployment:
+```
+{
+  "git-tag" = "release-example1-20260309-143022"
+  "git-user" = "Alice Developer"
+  "environment" = "production"
+  "cost-center" = "engineering"
+}
+```
 
 ## Setup Instructions
 
